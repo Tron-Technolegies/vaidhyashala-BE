@@ -1,0 +1,48 @@
+# Virtual environment
+venv/
+.venv/
+env/
+ENV/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Database and backups
+*.sqlite3
+*.sql
+*.dump
+*.bak
+
+# Django
+media/
+staticfiles/
+
+# Logs
+*.log
+
+# Build files
+build/
+dist/
+build_temp/
+*.spec
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE and system
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Uploaded rental images
+rental_items/
