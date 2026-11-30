@@ -2,12 +2,25 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 import dj_database_url
-
+import cloudinary
 
 # BASE DIRECTORY
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 load_dotenv(BASE_DIR / ".env")
+# CLOUDINARY CONFIGURATION
+
+USE_CLOUDINARY = os.getenv(
+    "USE_CLOUDINARY", "False"
+).lower() == "true"
+
+if USE_CLOUDINARY:
+    cloudinary.config(
+        cloud_name=os.environ["CLOUDINARY_CLOUD_NAME"],
+        api_key=os.environ["CLOUDINARY_API_KEY"],
+        api_secret=os.environ["CLOUDINARY_API_SECRET"],
+        secure=True,
+    )
 
 
 # SECURITY
@@ -172,10 +185,17 @@ MEDIA_ROOT = BASE_DIR / "media"
 
 # STORAGE CONFIGURATION
 
+# STORAGE CONFIGURATION
+
 STORAGES = {
     "default": {
-        "BACKEND": "django.core.files.storage.FileSystemStorage",
+        "BACKEND": (
+            "accounts.storage.CloudinaryMediaStorage"
+            if USE_CLOUDINARY
+            else "django.core.files.storage.FileSystemStorage"
+        ),
     },
+
     "staticfiles": {
         "BACKEND": (
             "whitenoise.storage.CompressedManifestStaticFilesStorage"
