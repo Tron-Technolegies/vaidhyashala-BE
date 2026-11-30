@@ -691,6 +691,33 @@ class StitchingOrder(CompanyOwnedModel):
             self.total_amount - self.discount_amount
         ) - self.advance_payment
 
+
+
+from django.db.models.functions import Lower
+
+
+class AccessoryCategory(CompanyOwnedModel):
+
+    name = models.CharField(max_length=100)
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        ordering = ["name"]
+
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                "company",
+                name="unique_company_accessory_category"
+            )
+        ]
+
+    def __str__(self):
+        return self.name
+
 class Accessory(CompanyOwnedModel):
     code = models.CharField(max_length=20,blank=True)
     name = models.CharField(max_length=255)

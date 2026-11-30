@@ -26,6 +26,8 @@ from django.http import JsonResponse
 from reportlab.platypus import Paragraph, KeepInFrame
 from reportlab.lib.styles import ParagraphStyle
 from xml.sax.saxutils import escape
+from .models import AccessoryCategory
+from accounts.models import Company
 
 def health_check(request):
     return JsonResponse({"status": "ok"})
@@ -2847,6 +2849,110 @@ class AccessorySerializer(serializers.Serializer):
         max_value=2147483647,
         default=0
     )
+
+
+DEFAULT_ACCESSORY_CATEGORIES = [
+    "Formal",
+    "Casual",
+    "Jewelry",
+    "Essentials",
+    "Other",
+]
+
+
+def get_company_accessory_categories(company):
+
+    custom_categories = AccessoryCategory.objects.filter(
+        company=company
+    ).values_list("name", flat=True)
+
+    existing_categories = Accessory.objects.filter(
+        company=company
+    ).values_list("category", flat=True).distinct()
+
+    categories = {}
+
+    for name in [
+        *DEFAULT_ACCESSORY_CATEGORIES,
+        *custom_categories,
+        *existing_categories,
+    ]:
+
+        if name and name.strip():
+
+            normalized_name = name.strip()
+
+            categories.setdefault(
+                normalized_name.casefold(),
+                normalized_name
+            )
+
+    return sorted(
+        categories.values(),
+        key=str.casefold
+    )
+
+
+@api_view(["GET"])
+@permission_classes([IsActiveCompanyOwner])
+def get_accessory_categories(request):
+
+    categories = get_company_accessory_categories(
+        request.company
+    )
+
+    return JsonResponse(
+        [{"name": name} for name in categories],
+        safe=False
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsActiveCompanyOwner])
+@transaction.atomic
+def create_accessory_category(request):
+
+    serializer = serializers.CharField(
+        max_length=100,
+        allow_blank=False,
+        trim_whitespace=True
+    )
+
+    name = serializer.run_validation(
+        request.data.get("name")
+    )
+
+    # Normalize extra spaces
+    name = " ".join(name.split())
+
+    # Prevent concurrent duplicate creation
+    Company.objects.select_for_update().get(
+        pk=request.company.pk
+    )
+
+    existing_categories = get_company_accessory_categories(
+        request.company
+    )
+
+    for category in existing_categories:
+
+        if category.casefold() == name.casefold():
+
+            return JsonResponse({
+                "message": "Category already exists",
+                "name": category
+            }, status=200)
+
+    category = AccessoryCategory.objects.create(
+        company=request.company,
+        name=name
+    )
+
+    return JsonResponse({
+        "message": "Category created successfully",
+        "id": category.id,
+        "name": category.name
+    }, status=201)
 
 @api_view(["POST"])
 @permission_classes([IsActiveCompanyOwner])
