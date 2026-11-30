@@ -109,4 +109,5 @@ urlpatterns = [
     path("accessories/categories/",views.get_accessory_categories,name="get_accessory_categories"),
     path("accessories/categories/create/",views.create_accessory_category,name="create_accessory_category"),
     path("expense-categories/",views.expense_categories,name="expense_categories"),
+    path("expenses/",views.get_all_expenses,name="get_all_expenses"),
 ]

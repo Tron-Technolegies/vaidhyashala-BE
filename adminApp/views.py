@@ -57,6 +57,7 @@ from rest_framework.permissions import (
 )
 
 from accounts.image_utils import validate_and_clean_image
+from django.core.paginator import Paginator
 
 MAX_PRODUCT_STOCK = 500
 
@@ -5900,3 +5901,138 @@ def calculate_financial_totals(payments):
         "expense": expense,
         "profit": income - expense
     }
+
+@api_view(["GET"])
+@permission_classes([IsActiveCompanyOwner])
+def get_all_expenses(request):
+
+    company = request.company
+
+    # COMPANY-WISE EXPENSE RECORDS
+
+    expenses = Payment.objects.filter(
+        company=company,
+        payment_type__iexact="EXPENSE"
+    ).exclude(
+        expense_category="deposit"
+    )
+
+    # DATE FILTERS
+
+    from_date = request.GET.get("from_date")
+    to_date = request.GET.get("to_date")
+
+    if from_date:
+        from_date = serializers.DateField().run_validation(
+            from_date
+        )
+
+    if to_date:
+        to_date = serializers.DateField().run_validation(
+            to_date
+        )
+
+    if from_date and to_date and from_date > to_date:
+
+        return JsonResponse({
+            "error": "From date cannot be after to date"
+        }, status=400)
+
+    if from_date:
+
+        expenses = expenses.filter(
+            created_at__date__gte=from_date
+        )
+
+    if to_date:
+
+        expenses = expenses.filter(
+            created_at__date__lte=to_date
+        )
+
+    # CATEGORY FILTER
+
+    category = request.GET.get(
+        "category", ""
+    ).strip()
+
+    if category:
+
+        expenses = expenses.filter(
+            expense_category=category
+        )
+
+    # FILTERED TOTAL AMOUNT
+
+    total_amount = expenses.aggregate(
+        total=Sum("amount")
+    )["total"] or Decimal("0")
+
+    # PAGINATION
+
+    expenses = expenses.order_by(
+        "-created_at",
+        "-id"
+    )
+
+    page_number = serializers.IntegerField(
+        min_value=1
+    ).run_validation(
+        request.GET.get("page", 1)
+    )
+
+    paginator = Paginator(expenses, 10)
+
+    page = paginator.get_page(page_number)
+
+    category_map = {
+        **dict(Payment.CATEGORY),
+        **dict(DEFAULT_EXPENSE_CATEGORIES),
+    }
+
+    results = []
+
+    for expense in page.object_list:
+
+        category_name = category_map.get(
+            expense.expense_category,
+            expense.expense_category or "Other Expense"
+        )
+
+        results.append({
+            "id": expense.id,
+
+            "date": timezone.localtime(
+                expense.created_at
+            ).strftime("%d-%m-%Y"),
+
+            "category": category_name,
+
+            "category_value": expense.expense_category,
+
+            "description": expense.notes or "",
+
+            "amount": str(expense.amount),
+
+            "payment_method": expense.get_payment_method_display(),
+
+            "status": "Paid",
+        })
+
+    return JsonResponse({
+
+        "results": results,
+
+        "total_amount": str(total_amount),
+
+        "total_records": paginator.count,
+
+        "current_page": page.number,
+
+        "total_pages": paginator.num_pages,
+
+        "has_next": page.has_next(),
+
+        "has_previous": page.has_previous(),
+
+    })
