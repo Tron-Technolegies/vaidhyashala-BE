@@ -2609,6 +2609,7 @@ def get_stitching_order(request, order_id):
             else None
         ),
        "advance_payment": float(o.advance_payment),
+       "due_amount": float(o.due_amount),
     })
 
 @api_view(["PUT"])
@@ -2616,40 +2617,57 @@ def get_stitching_order(request, order_id):
 @transaction.atomic
 def update_stitching_status(request, order_id):
 
-    data = request.data
-
     try:
-
         order = StitchingOrder.objects.select_for_update().get(
             id=order_id,
             company=request.company
         )
 
     except StitchingOrder.DoesNotExist:
-
         return JsonResponse({
             "error": "Order not found"
         }, status=404)
 
-    status = data.get("status", order.status)
+    new_status = request.data.get("status")
 
     if (
-        not isinstance(status, str)
-        or status not in dict(StitchingOrder.STATUS_CHOICES)
+        not isinstance(new_status, str)
+        or new_status not in dict(StitchingOrder.STATUS_CHOICES)
     ):
-
         return JsonResponse({
             "error": "Invalid stitching status"
         }, status=400)
 
-    order.status = status
-    order.save()
+    # Allowed status transitions
+    allowed_transitions = {
+        "pending": "in_progress",
+        "in_progress": "ready",
+        "ready": "delivered",
+    }
+
+    # Handle repeated requests safely
+    if order.status == new_status:
+        return JsonResponse({
+            "message": "Order already has this status",
+            "status": order.status
+        })
+
+    # Prevent skipping or reversing statuses
+    if allowed_transitions.get(order.status) != new_status:
+        return JsonResponse({
+            "error": (
+                f"Cannot change status from "
+                f"{order.status} to {new_status}"
+            )
+        }, status=400)
+
+    order.status = new_status
+    order.save(update_fields=["status"])
 
     return JsonResponse({
-        "message": "Status updated",
+        "message": "Status updated successfully",
         "status": order.status
     })
-
 
 @api_view(["DELETE"])
 @permission_classes([IsActiveCompanyOwner])
