@@ -108,4 +108,5 @@ urlpatterns = [
     path("auth/change-password/",ChangePasswordView.as_view(),name="change_password"),
     path("accessories/categories/",views.get_accessory_categories,name="get_accessory_categories"),
     path("accessories/categories/create/",views.create_accessory_category,name="create_accessory_category"),
+    path("expense-categories/",views.expense_categories,name="expense_categories"),
 ]

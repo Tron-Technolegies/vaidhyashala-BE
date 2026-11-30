@@ -5,6 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.contrib.auth.hashers import make_password, check_password
 from django.db import transaction
 from accounts.models import Company
+from django.db.models.functions import Lower
 
 def generate_company_code(model, company_id, prefix):
     
@@ -874,3 +875,27 @@ class RentalItem(CompanyOwnedModel):
         if is_new and self.unit and self.booking.status == 'ACTIVE':
             self.unit.status = 'rented'
             self.unit.save()
+
+
+
+
+class ExpenseCategory(CompanyOwnedModel):
+    
+    name = models.CharField(max_length=50)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+
+        ordering = ["name"]
+
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                "company",
+                name="unique_expense_category_per_company"
+            )
+        ]
+
+    def __str__(self):
+        return self.name

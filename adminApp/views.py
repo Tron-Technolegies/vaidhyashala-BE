@@ -28,6 +28,7 @@ from reportlab.lib.styles import ParagraphStyle
 from xml.sax.saxutils import escape
 from .models import AccessoryCategory
 from accounts.models import Company
+from .models import ExpenseCategory
 
 def health_check(request):
     return JsonResponse({"status": "ok"})
@@ -4531,9 +4532,116 @@ def get_profit(request):
         )
     })
 
+
+DEFAULT_EXPENSE_CATEGORIES = [
+    ("salary", "Salary"),
+    ("rent", "Shop Rent"),
+    ("purchase", "Material Purchase"),
+    ("utilities", "Utilities"),
+    ("other", "Other Expense"),
+]
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsActiveCompanyOwner])
+def expense_categories(request):
+
+    company = request.company
+
+    # GET ALL EXPENSE CATEGORIES
+
+    if request.method == "GET":
+
+        categories = [
+            {
+                "value": value,
+                "name": name,
+                "is_default": True,
+            }
+            for value, name in DEFAULT_EXPENSE_CATEGORIES
+        ]
+
+        custom_categories = ExpenseCategory.objects.filter(
+            company=company
+        ).order_by("name")
+
+        for category in custom_categories:
+
+            categories.append({
+                "id": category.id,
+                "value": category.name,
+                "name": category.name,
+                "is_default": False,
+            })
+
+        return JsonResponse(categories, safe=False)
+
+    # CREATE CUSTOM CATEGORY
+
+    name = serializers.CharField(
+        max_length=50,
+        allow_blank=False,
+        trim_whitespace=True
+    ).run_validation(request.data.get("name"))
+
+    name = " ".join(name.split())
+
+    if not name:
+
+        return JsonResponse({
+            "error": "Category name is required"
+        }, status=400)
+
+    # PREVENT DUPLICATING DEFAULT OR RESERVED CATEGORIES
+
+    reserved_names = {
+        value.casefold()
+        for value, label in Payment.CATEGORY
+    }
+
+    reserved_names.update(
+        label.casefold()
+        for value, label in Payment.CATEGORY
+    )
+
+    reserved_names.update(
+        label.casefold()
+        for value, label in DEFAULT_EXPENSE_CATEGORIES
+    )
+
+    if name.casefold() in reserved_names:
+
+        return JsonResponse({
+            "error": "This category already exists or is reserved"
+        }, status=400)
+
+    category, created = ExpenseCategory.objects.get_or_create(
+        company=company,
+        name__iexact=name,
+        defaults={
+            "name": name
+        }
+    )
+
+    return JsonResponse({
+        "message": (
+            "Category created successfully"
+            if created
+            else "Category already exists"
+        ),
+        "id": category.id,
+        "value": category.name,
+        "name": category.name,
+        "is_default": False,
+    }, status=201 if created else 200)
+
+
+
 @api_view(["POST"])
 @permission_classes([IsActiveCompanyOwner])
 def add_expense(request):
+
+    company = request.company
 
     data = request.data
 
@@ -4545,19 +4653,52 @@ def add_expense(request):
 
     method = serializers.ChoiceField(
         choices=Payment.PAYMENT_METHODS
-    ).run_validation(data.get("method", "CASH"))
+    ).run_validation(
+        data.get("method", "CASH")
+    )
 
-    category = serializers.ChoiceField(
-        choices=Payment.CATEGORY
-    ).run_validation(data.get("category", "other"))
+    category = serializers.CharField(
+        max_length=50,
+        allow_blank=False
+    ).run_validation(
+        data.get("category", "other")
+    )
+
+    default_categories = dict(
+        DEFAULT_EXPENSE_CATEGORIES
+    )
+
+    # VALIDATE DEFAULT OR COMPANY CUSTOM CATEGORY
+
+    if category not in default_categories:
+
+        custom_category = ExpenseCategory.objects.filter(
+            company=company,
+            name__iexact=category
+        ).first()
+
+        if not custom_category:
+
+            return JsonResponse({
+                "error": "Invalid expense category"
+            }, status=400)
+
+        category = custom_category.name
+
+    description = serializers.CharField(
+        allow_blank=True,
+        max_length=2000
+    ).run_validation(
+        data.get("description", "")
+    )
 
     Payment.objects.create(
-        company=request.company,
+        company=company,
         amount=amount,
         payment_method=method,
         payment_type="EXPENSE",
         expense_category=category,
-        notes=data.get("description", "")
+        notes=description
     )
 
     return JsonResponse({
@@ -4652,7 +4793,10 @@ def get_financial_dashboard_data(request):
 
         # 2. Distribution Data (This Month Expenses by Category)
 
-        category_map = dict(Payment.CATEGORY)
+        category_map = {
+                **dict(Payment.CATEGORY),
+                **dict(DEFAULT_EXPENSE_CATEGORIES),
+            }
         
         distribution = []
         this_month_expenses = payments.filter(
@@ -4726,7 +4870,10 @@ def export_monthly_data(request):
         "Description"
     ])
 
-    category_map = dict(Payment.CATEGORY)
+    category_map = {
+            **dict(Payment.CATEGORY),
+            **dict(DEFAULT_EXPENSE_CATEGORIES),
+        }
 
     def safe_csv_text(value):
 
