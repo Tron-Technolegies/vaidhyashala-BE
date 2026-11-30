@@ -11,3 +11,4 @@ djangorestframework
 djangorestframework-simplejwt
 gunicorn
 whitenoise
+dj-database-url==3.1.2
