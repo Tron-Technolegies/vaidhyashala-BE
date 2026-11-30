@@ -52,12 +52,18 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-
-    # JWT API Protection
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
+
+IS_RENDER = os.getenv("RENDER") == "true"
+
+if IS_RENDER:
+    MIDDLEWARE.insert(
+        1,
+        "whitenoise.middleware.WhiteNoiseMiddleware"
+    )
 
 ROOT_URLCONF = "perfectfitsoftware.urls"
 
@@ -137,15 +143,35 @@ USE_TZ = True
 
 
 # STATIC FILES
+
+# STATIC FILES
+
 STATIC_URL = "/static/"
 
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 
 # MEDIA FILES
+
 MEDIA_URL = "/api/media/"
 
 MEDIA_ROOT = BASE_DIR / "media"
+
+
+# STORAGE CONFIGURATION
+
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": (
+            "whitenoise.storage.CompressedManifestStaticFilesStorage"
+            if IS_RENDER
+            else "django.contrib.staticfiles.storage.StaticFilesStorage"
+        ),
+    },
+}
 
 
 # PRIMARY KEY
@@ -210,3 +236,27 @@ SIMPLE_JWT = {
 ENABLE_EMAIL_REMINDERS = os.getenv(
     "ENABLE_EMAIL_REMINDERS", "False"
 ).lower() == "true"
+
+
+# PRODUCTION SECURITY
+
+if IS_RENDER:
+
+    DEBUG = False
+
+    SECURE_PROXY_SSL_HEADER = (
+        "HTTP_X_FORWARDED_PROTO",
+        "https"
+    )
+
+    SECURE_SSL_REDIRECT = True
+
+    SESSION_COOKIE_SECURE = True
+
+    CSRF_COOKIE_SECURE = True
+
+    SECURE_HSTS_SECONDS = 3600
+
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = False
+
+    SECURE_HSTS_PRELOAD = False
