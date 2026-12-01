@@ -921,12 +921,68 @@ def get_reserved_unit_ids(
         flat=True
     ).distinct()
 
+
+def get_available_rental_units(
+    company,
+    product,
+    rental_date,
+    return_date
+):
+
+    today = timezone.localdate()
+
+    reserved_ids = get_reserved_unit_ids(
+        company,
+        rental_date,
+        return_date
+    )
+
+    units = PhysicalUnit.objects.filter(
+        company=company,
+        product=product
+    )
+
+    eligible = Q(status="available")
+
+    # Allow future bookings for currently rented units
+    # only when their existing rental ends before
+    # the requested rental date.
+
+    if rental_date > today:
+
+        expected_returns = RentalItem.objects.filter(
+            company=company,
+            product=product,
+            unit__company=company,
+            booking__company=company,
+            booking__status="ACTIVE",
+            booking__is_returned=False,
+            booking__return_date__gte=today,
+            booking__return_date__lt=rental_date
+        ).values_list("unit_id", flat=True)
+
+        eligible |= Q(
+            status="rented",
+            id__in=expected_returns
+        )
+
+    return units.filter(
+        eligible
+    ).exclude(
+        id__in=reserved_ids
+    ).order_by("id")
+
 @api_view(["POST"])
 @permission_classes([IsActiveCompanyOwner])
 @transaction.atomic
 def create_rental_order(request):
+
     if request.method == "POST":
+
         data = request.data
+
+        # CUSTOMER VALIDATION
+
         customer_serializer = CustomerDetailsSerializer(
             data=data
         )
@@ -937,29 +993,43 @@ def create_rental_order(request):
 
         customer_data = customer_serializer.validated_data
 
-        # 🔹 Get or create customer
+        # ITEMS VALIDATION
 
         items_data = data.get("items", [])
+
         if not items_data:
-            # Backward compatibility
+
             if data.get("item_id"):
-                items_data = [{"product_id": data.get("item_id"), "unit_id": data.get("unit_id")}]
+
+                items_data = [
+                    {
+                        "product_id": data.get("item_id"),
+                        "unit_id": data.get("unit_id"),
+                    }
+                ]
+
             else:
-                return JsonResponse({"error": "No items provided"}, status=400)
+
+                return JsonResponse(
+                    {"error": "No items provided"},
+                    status=400
+                )
 
         if not isinstance(items_data, list):
 
-            return JsonResponse({
-                "error": "Items must be a list."
-            }, status=400)
+            return JsonResponse(
+                {"error": "Items must be a list."},
+                status=400
+            )
 
         for item_data in items_data:
 
             if not isinstance(item_data, dict):
 
-                return JsonResponse({
-                    "error": "Invalid item data."
-                }, status=400)
+                return JsonResponse(
+                    {"error": "Invalid item data."},
+                    status=400
+                )
 
             item_data["product_id"] = validate_positive_id(
                 item_data.get("product_id"),
@@ -972,18 +1042,28 @@ def create_rental_order(request):
                 required=False
             )
 
+        # PRODUCT VALIDATION
+
         for item_data in items_data:
+
             try:
-                product = Product.objects.get(
+
+                Product.objects.get(
                     id=item_data.get("product_id"),
                     company=request.company
                 )
+
             except Product.DoesNotExist:
-                return JsonResponse({"error": "Product not found"}, status=404)
-            if not product.is_available and not item_data.get('unit_id'):
-                return JsonResponse({"error": f"Product {product.name} not available"}, status=400)
+
+                return JsonResponse(
+                    {"error": "Product not found"},
+                    status=404
+                )
 
         try:
+
+            # AMOUNT VALIDATION
+
             rental_amount = serializers.DecimalField(
                 max_digits=10,
                 decimal_places=2,
@@ -999,6 +1079,9 @@ def create_rental_order(request):
             ).run_validation(
                 data.get("security_deposit", 0)
             )
+
+            # RENTAL DATE VALIDATION
+
             r_date = serializers.DateField().run_validation(
                 data.get("rental_date")
             )
@@ -1011,22 +1094,25 @@ def create_rental_order(request):
 
             if r_date < today:
 
-                return JsonResponse({
-                    "error": "Rental date cannot be in the past."
-                }, status=400)
+                return JsonResponse(
+                    {
+                        "error":
+                        "Rental date cannot be in the past."
+                    },
+                    status=400
+                )
 
             if ret_date < r_date:
 
-                return JsonResponse({
-                    "error": "Return date cannot be before rental date."
-                }, status=400)
-            if isinstance(r_date, str): r_date = datetime.strptime(r_date, '%Y-%m-%d').date()
-            if isinstance(ret_date, str): ret_date = datetime.strptime(ret_date, '%Y-%m-%d').date()
-            if not r_date or not ret_date or ret_date < r_date:
-                    return JsonResponse(
-                    {"error": "Invalid rental or return date"},
-                    status=400,
+                return JsonResponse(
+                    {
+                        "error":
+                        "Return date cannot be before rental date."
+                    },
+                    status=400
                 )
+
+            # GET OR CREATE CUSTOMER
 
             customer, _ = Customer.objects.get_or_create(
                 company=request.company,
@@ -1034,43 +1120,56 @@ def create_rental_order(request):
                 defaults={
                     "name": customer_data["name"],
                     "email": customer_data.get("email") or "",
-                },
+                }
             )
 
-            # Coupon Logic
+            # COUPON VALIDATION
 
             coupon_id = validate_positive_id(
-                    data.get("coupon_id"),
-                    "coupon_id",
-                    required=False
-                )
+                data.get("coupon_id"),
+                "coupon_id",
+                required=False
+            )
+
             coupon = None
+
             discount_amount = Decimal("0.00")
 
             if coupon_id:
 
                 try:
+
                     coupon = Coupon.objects.select_for_update().get(
                         id=coupon_id,
                         company=request.company
                     )
 
                 except Coupon.DoesNotExist:
+
                     raise ValueError("Invalid coupon")
 
-                is_valid, msg = coupon.is_valid(rental_amount)
+                is_valid, msg = coupon.is_valid(
+                    rental_amount
+                )
 
                 if not is_valid:
+
                     raise ValueError(msg)
 
                 discount_amount = coupon.calculate_discount(
                     rental_amount
-                ).quantize(Decimal("0.01"))
+                ).quantize(
+                    Decimal("0.01")
+                )
 
                 coupon.used_count += 1
-                coupon.save(update_fields=["used_count"])
 
-            # Decide status based on rental date:
+                coupon.save(
+                    update_fields=["used_count"]
+                )
+
+            # BOOKING TYPE
+
             booking_type = serializers.ChoiceField(
                 choices=RentalBooking.BOOKING_TYPE_CHOICES
             ).run_validation(
@@ -1086,7 +1185,9 @@ def create_rental_order(request):
                 if booking_type == "PRE_BOOKING"
                 else "ACTIVE"
             )
-            
+
+            # CREATE RENTAL BOOKING
+
             booking = RentalBooking.objects.create(
                 company=request.company,
                 customer=customer,
@@ -1105,18 +1206,25 @@ def create_rental_order(request):
                 )
             )
 
-            
-            # Handle payments array
+            # PAYMENT DETAILS
 
             payments_data = data.get("payments", [])
 
             if not payments_data and data.get("advance_paid"):
 
-                payments_data = [{
-                    "amount": data.get("advance_paid"),
-                    "method": data.get("payment_method", "CASH"),
-                    "reference": data.get("payment_reference", "")
-                }]
+                payments_data = [
+                    {
+                        "amount": data.get("advance_paid"),
+                        "method": data.get(
+                            "payment_method",
+                            "CASH"
+                        ),
+                        "reference": data.get(
+                            "payment_reference",
+                            ""
+                        ),
+                    }
+                ]
 
             payable_amount = rental_amount - discount_amount
 
@@ -1137,30 +1245,40 @@ def create_rental_order(request):
                         transaction_reference=p["reference"],
                         rental_booking=booking
                     )
-            # Record Security Deposit Collection if any
+
+            # SECURITY DEPOSIT
+
             if booking.security_deposit > 0:
-                
+
                 Payment.objects.create(
                     company=request.company,
                     amount=booking.security_deposit,
                     payment_method=(
                         payments_data[0].get("method", "CASH")
-                        if payments_data else "CASH"
+                        if payments_data
+                        else "CASH"
                     ),
                     payment_type="INCOME",
                     expense_category="deposit",
-                    notes=f"Security deposit collected for Booking #{booking.id}",
+                    notes=(
+                        f"Security deposit collected "
+                        f"for Booking #{booking.id}"
+                    ),
                     rental_booking=booking
                 )
 
+            # RENTAL ITEMS & DATE-BASED AVAILABILITY
+
             for item_data in items_data:
-                
+
                 product = Product.objects.get(
                     id=item_data.get("product_id"),
                     company=request.company
                 )
 
                 unit_id = item_data.get("unit_id")
+
+                # Lock physical units to prevent concurrent bookings
 
                 units = PhysicalUnit.objects.select_for_update().filter(
                     company=request.company,
@@ -1169,41 +1287,36 @@ def create_rental_order(request):
 
                 if unit_id is not None:
 
-                    units = units.filter(id=unit_id)
-
-                units = units.filter(
-                    status="available"
-                )
-
-                unit = None
-
-                # Find an available, non-conflicting unit
-
-                for candidate in units:
-
-                    reserved_units = get_reserved_unit_ids(
-                        request.company,
-                        r_date,
-                        ret_date
+                    units = units.filter(
+                        id=unit_id
                     )
 
-                    if not reserved_units.filter(
-                        unit_id=candidate.id
-                    ).exists():
+                locked_ids = list(
+                    units.values_list(
+                        "id",
+                        flat=True
+                    )
+                )
 
-                        unit = candidate
-                        break
+                # Check availability for selected rental dates
+
+                unit = get_available_rental_units(
+                    request.company,
+                    product,
+                    r_date,
+                    ret_date
+                ).filter(
+                    id__in=locked_ids
+                ).first()
 
                 if unit is None:
 
-                    raise ValidationError({
-                        "error": (
-                            f"No available unit for {product.name} "
-                            "during the selected rental dates."
-                        )
-                    })
+                    raise ValueError(
+                        f"No available unit for {product.name} "
+                        f"during the selected rental dates."
+                    )
 
-                # Create booking item
+                # CREATE RENTAL ITEM
 
                 RentalItem.objects.create(
                     company=request.company,
@@ -1212,7 +1325,7 @@ def create_rental_order(request):
                     unit=unit
                 )
 
-                # Update physical unit status for active rental
+                # Update physical status only for active rentals
 
                 if status == "ACTIVE":
 
@@ -1222,9 +1335,12 @@ def create_rental_order(request):
                         update_fields=["status"]
                     )
 
-            
+            # ALTERATIONS
 
-            alterations_data = data.get("alterations", [])
+            alterations_data = data.get(
+                "alterations",
+                []
+            )
 
             for alt_data in alterations_data:
 
@@ -1248,9 +1364,11 @@ def create_rental_order(request):
 
                 exp_date = (
                     datetime.strptime(
-                        exp_date_str, "%Y-%m-%d"
+                        exp_date_str,
+                        "%Y-%m-%d"
                     ).date()
-                    if exp_date_str else None
+                    if exp_date_str
+                    else None
                 )
 
                 alt_type = None
@@ -1267,28 +1385,33 @@ def create_rental_order(request):
                     booking=booking,
                     product=product,
                     alteration_type=alt_type,
-                    alteration_area=alt_data.get("alteration_area"),
+                    alteration_area=alt_data.get(
+                        "alteration_area"
+                    ),
                     restore_after_return=alt_data.get(
-                        "restore_after_return", False
+                        "restore_after_return",
+                        False
                     ),
                     notes=alt_data.get("notes", ""),
                     expected_completion_date=exp_date,
                     status="PENDING"
                 )
-            # Payment is already handled on a cash basis via the payments loop above.
+
         except Exception as e:
+
             transaction.set_rollback(True)
 
             return JsonResponse(
                 {"error": str(e)},
-                status=400,
+                status=400
             )
 
-        return JsonResponse({
-            "message": "Order created",
-            "order_id": booking.id
-        })
-
+        return JsonResponse(
+            {
+                "message": "Order created",
+                "order_id": booking.id,
+            }
+        )
 @api_view(["GET"])
 @permission_classes([IsActiveCompanyOwner])
 def get_all_rental_orders(request):
@@ -1357,6 +1480,12 @@ def get_all_rental_orders(request):
                 "refunded_amount": float(o.refunded_amount),
                 "deducted_amount": float(o.deducted_amount),
                 "damage_notes": o.damage_notes,
+                "cancellation_reason": o.cancellation_reason,
+                    "cancelled_at": (
+                        o.cancelled_at.isoformat()
+                        if o.cancelled_at
+                        else None
+                    ),
                 "is_returned": o.is_returned,
                 "collected_at": o.collected_at.isoformat() if o.collected_at else None,
                 "returned_at": o.returned_at.isoformat() if o.returned_at else None,
@@ -1371,6 +1500,9 @@ def get_all_rental_orders(request):
                     {
                         "id": p.id,
                         "amount": float(p.amount),
+                        "payment_type": p.payment_type,
+                        "expense_category": p.expense_category,
+                        "notes": p.notes,
                         "method": p.payment_method,
                         "reference": p.transaction_reference,
                         "date": p.created_at.isoformat()
@@ -1626,10 +1758,11 @@ def check_item_availability(request):
     booked_count = units.filter(
         id__in=reserved_ids
     ).count()
-    available_quantity = units.filter(
-        status="available"
-    ).exclude(
-        id__in=reserved_ids
+    available_quantity = get_available_rental_units(
+        request.company,
+        item,
+        rental_date,
+        return_date
     ).count()
     return JsonResponse({
         "item_id": item.id,
@@ -1671,6 +1804,13 @@ def get_item_history(request, item_id):
             "rental_date": order.rental_date,
             "return_date": order.return_date,
             "is_returned": order.is_returned,
+            "status": (
+                    "OVERDUE"
+                    if order.status == "ACTIVE"
+                    and not order.is_returned
+                    and order.return_date < timezone.localdate()
+                    else order.status
+                ),
             "rental_amount": float(order.rental_amount),
             "advance_paid": float(order.advance_paid),
             "due_amount": float(order.due_amount)
@@ -3516,19 +3656,50 @@ def get_all_accessory_sales(request):
 @permission_classes([IsActiveCompanyOwner])
 def get_item_units(request, item_id):
 
-    if not Product.objects.filter(
+    product = Product.objects.filter(
         id=item_id,
         company=request.company
-    ).exists():
+    ).first()
 
+    if not product:
         return JsonResponse({
             "error": "Item not found"
         }, status=404)
 
-    units = PhysicalUnit.objects.filter(
-        product_id=item_id,
-        company=request.company
-    )
+    rental_date = request.query_params.get("rental_date")
+    return_date = request.query_params.get("return_date")
+
+    if rental_date or return_date:
+
+        rental_date = serializers.DateField().run_validation(
+            rental_date
+        )
+
+        return_date = serializers.DateField().run_validation(
+            return_date
+        )
+
+        if (
+            rental_date < timezone.localdate()
+            or return_date < rental_date
+        ):
+            return JsonResponse({
+                "error": "Invalid rental or return date."
+            }, status=400)
+
+        units = get_available_rental_units(
+            request.company,
+            product,
+            rental_date,
+            return_date
+        )
+
+    else:
+
+        units = PhysicalUnit.objects.filter(
+            product=product,
+            company=request.company
+        )
 
     data = list(units.values(
         "id",
@@ -3571,12 +3742,58 @@ def update_unit_status(request, unit_id):
         return JsonResponse({
             "error": "Invalid unit status"
         }, status=400)
+
+    # Prevent outdated status updates
+
+    expected_status = data.get("expected_status")
+
+    if (
+        expected_status is not None
+        and expected_status != unit.status
+    ):
+
+        return JsonResponse({
+            "error": (
+                "Unit status has changed. "
+                "Please refresh and try again."
+            )
+        }, status=409)
+
+    # Protect restoration pending units
+
+    if unit.status == "restoration_pending":
+
+        if status == "available":
+
+            if data.get("restoration_confirmed") is not True:
+
+                return JsonResponse({
+                    "error": (
+                        "Confirm restoration completion "
+                        "before making this unit available."
+                    )
+                }, status=400)
+
+        elif status != "restoration_pending":
+
+            return JsonResponse({
+                "error": (
+                    "Complete restoration before changing "
+                    "this unit to another status."
+                )
+            }, status=400)
+
+    # Protect active rentals
+
     has_active_rental = RentalItem.objects.filter(
         company=request.company,
         unit=unit,
         booking__company=request.company,
         booking__is_returned=False,
-        booking__status__in=["ACTIVE", "OVERDUE"]
+        booking__status__in=[
+            "ACTIVE",
+            "OVERDUE"
+        ]
     ).exists()
 
     if has_active_rental and status != "rented":
@@ -3584,19 +3801,40 @@ def update_unit_status(request, unit_id):
         return JsonResponse({
             "error": (
                 "Cannot change the status of a unit "
-                "with an active rental. Return the rental first."
+                "with an active rental. "
+                "Return the rental first."
             )
         }, status=400)
-    unit.status = status
-    unit.size = data.get("size", unit.size)
-    unit.notes = data.get("notes", unit.notes)
 
-    unit.save()
+    size = serializers.CharField(
+        max_length=20
+    ).run_validation(
+        data.get("size", unit.size)
+    )
+
+    notes = serializers.CharField(
+        allow_blank=True
+    ).run_validation(
+        data.get("notes", unit.notes) or ""
+    )
+
+    unit.status = status
+    unit.size = size
+    unit.notes = notes
+
+    unit.save(
+        update_fields=[
+            "status",
+            "size",
+            "notes"
+        ]
+    )
 
     return JsonResponse({
-        "message": "Status updated"
+        "message": "Status updated",
+        "unit_id": unit.unit_id,
+        "status": unit.status
     })
-
 
 @api_view(["GET"])
 @permission_classes([IsActiveCompanyOwner])
@@ -4178,6 +4416,15 @@ def generate_invoice_pdf(request, order_type, order_id):
                 company=company,
                 customer__company=company
             )
+
+            if order.status == "CANCELLED":
+    
+                return JsonResponse({
+                    "error": (
+                        "Cannot generate a standard rental invoice "
+                        "for a cancelled booking."
+                    )
+                }, status=400)
 
             cust_name = order.customer.name
             order_code = f"RN-{order.id}"
@@ -5046,16 +5293,32 @@ def get_all_alterations(request):
 
 @api_view(["POST"])
 @permission_classes([IsActiveCompanyOwner])
+@transaction.atomic
 def create_alteration(request):
 
     data = request.data
 
     try:
 
-        booking = RentalBooking.objects.get(
+        booking = RentalBooking.objects.select_for_update().get(
             id=data.get("booking_id"),
             company=request.company
         )
+
+        if booking.is_returned or booking.status in [
+            "RETURNED",
+            "CANCELLED"
+        ]:
+            return JsonResponse({
+                "error": "Cannot add alterations to a closed booking."
+            }, status=400)
+
+            return JsonResponse({
+                "error": (
+                    "Cannot add alterations "
+                    "to a cancelled booking."
+                )
+            }, status=400)
 
         product = Product.objects.get(
             id=data.get("product_id"),
@@ -5196,6 +5459,92 @@ def update_alteration(request, alteration_id):
     })
 
 @api_view(["GET"])
+@permission_classes([IsActiveCompanyOwner])
+@transaction.atomic
+def update_alteration(request, alteration_id):
+
+    data = request.data
+
+    try:
+
+        booking_id = Alteration.objects.filter(
+            company=request.company,
+            booking__company=request.company
+        ).values_list(
+            "booking_id", flat=True
+        ).get(id=alteration_id)
+
+        booking = RentalBooking.objects.select_for_update().get(
+            id=booking_id,
+            company=request.company
+        )
+
+        alt = Alteration.objects.select_for_update().get(
+            id=alteration_id,
+            company=request.company,
+            booking=booking
+        )
+
+    except (
+        Alteration.DoesNotExist,
+        RentalBooking.DoesNotExist
+    ):
+
+        return JsonResponse({
+            "error": "Alteration not found"
+        }, status=404)
+
+    if booking.is_returned or booking.status in [
+        "RETURNED",
+        "CANCELLED"
+    ]:
+
+        return JsonResponse({
+            "error": "Cannot update alterations for a closed booking."
+        }, status=400)
+
+    if "status" in data:
+
+        status = data["status"]
+
+        if not isinstance(status, str) or status not in dict(
+            Alteration.STATUS_CHOICES
+        ):
+
+            return JsonResponse({
+                "error": "Invalid alteration status"
+            }, status=400)
+
+        alt.status = status
+
+        if alt.status in [
+            "COMPLETED",
+            "DELIVERED"
+        ] and not alt.completed_date:
+
+            alt.completed_date = timezone.localdate()
+
+    if "notes" in data:
+        alt.notes = data["notes"]
+
+    if "alteration_area" in data:
+        alt.alteration_area = data["alteration_area"]
+
+    if "restore_after_return" in data:
+
+        if not isinstance(data["restore_after_return"], bool):
+
+            return JsonResponse({
+                "error": "Invalid restoration value."
+            }, status=400)
+
+        alt.restore_after_return = data["restore_after_return"]
+
+    alt.save()
+
+    return JsonResponse({
+        "message": "Alteration updated"
+    })
 @permission_classes([IsActiveCompanyOwner])
 def get_urgent_alerts(request):
 
@@ -5467,11 +5816,15 @@ def delete_rental_order(request, order_id):
         if booking.status in [
             "ACTIVE",
             "OVERDUE",
-            "RETURNED"
+            "RETURNED",
+            "CANCELLED"
         ]:
 
             return JsonResponse({
-                "error": "Cannot delete an active or completed rental booking."
+                "error": (
+                    "Cannot delete an active, completed "
+                    "or cancelled rental booking."
+                )
             }, status=400)
 
         if booking.status in ["ACTIVE", "OVERDUE"]:
@@ -5515,6 +5868,268 @@ def delete_rental_order(request, order_id):
         return JsonResponse({
             "error": str(e)
         }, status=400)
+
+
+
+@api_view(["POST"])
+@permission_classes([IsActiveCompanyOwner])
+@transaction.atomic
+def cancel_rental_order(request, order_id):
+
+    data = request.data
+
+    # GET BOOKING
+
+    try:
+
+        booking = RentalBooking.objects.select_for_update().get(
+            id=order_id,
+            company=request.company
+        )
+
+    except RentalBooking.DoesNotExist:
+
+        return JsonResponse({
+            "error": "Rental booking not found."
+        }, status=404)
+
+    # PREVENT DUPLICATE CANCELLATION
+
+    if booking.status == "CANCELLED":
+
+        return JsonResponse({
+            "error": "This booking is already cancelled."
+        }, status=400)
+
+    # ALLOW ONLY UNCOLLECTED PRE-BOOKINGS
+
+    if (
+        booking.status not in [
+            "PRE_BOOKED",
+            "READY_FOR_PICKUP"
+        ]
+        or booking.is_returned
+        or booking.collected_at
+    ):
+
+        return JsonResponse({
+            "error": (
+                "Only uncollected pre-bookings "
+                "can be cancelled."
+            )
+        }, status=400)
+
+    # PROTECT ALTERED GARMENTS
+
+    if booking.alterations.filter(
+        company=request.company
+    ).exists():
+
+        return JsonResponse({
+            "error": (
+                "This booking contains alterations. "
+                "Resolve the alterations before cancellation."
+            )
+        }, status=400)
+
+    # VALIDATE REFUND AMOUNTS
+
+    amount_field = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.00")
+    )
+
+    rental_refund = amount_field.run_validation(
+        data.get("rental_refund_amount", 0)
+    )
+
+    deposit_refund = amount_field.run_validation(
+        data.get("deposit_refund_amount", 0)
+    )
+
+    expected_advance = amount_field.run_validation(
+        data.get("expected_advance_paid")
+    )
+
+    # VALIDATE CANCELLATION REASON
+
+    reason = serializers.CharField(
+        max_length=500,
+        allow_blank=False,
+        trim_whitespace=True
+    ).run_validation(
+        data.get("reason", "")
+    )
+
+    # VALIDATE REFUND METHOD
+
+    refund_method = serializers.ChoiceField(
+        choices=Payment.PAYMENT_METHODS
+    ).run_validation(
+        data.get("refund_method", "CASH")
+    )
+
+    refund_reference = serializers.CharField(
+        max_length=255,
+        allow_blank=True
+    ).run_validation(
+        data.get("refund_reference") or ""
+    )
+
+    # CURRENT PAYMENT DETAILS
+
+    advance_paid = booking.advance_paid
+
+    if advance_paid != expected_advance:
+
+        return JsonResponse({
+            "error": (
+                "Payment details have changed. "
+                "Refresh the booking and try again."
+            )
+        }, status=400)
+
+    # SECURITY DEPOSIT PAYMENT HISTORY
+
+    deposit_payments = Payment.objects.filter(
+        company=request.company,
+        rental_booking=booking,
+        expense_category="deposit"
+    )
+
+    deposit_received = deposit_payments.filter(
+        payment_type="INCOME"
+    ).aggregate(
+        total=Sum("amount")
+    )["total"] or Decimal("0.00")
+
+    deposit_already_refunded = deposit_payments.filter(
+        payment_type="REFUND"
+    ).aggregate(
+        total=Sum("amount")
+    )["total"] or Decimal("0.00")
+
+    deposit_held = (
+        deposit_received - deposit_already_refunded
+    )
+
+    # VALIDATE AVAILABLE REFUND BALANCE
+
+    if rental_refund > advance_paid:
+
+        return JsonResponse({
+            "error": (
+                "Rental refund cannot exceed "
+                "the advance paid."
+            )
+        }, status=400)
+
+    if (
+        deposit_held < 0
+        or deposit_held != booking.security_deposit
+    ):
+
+        return JsonResponse({
+            "error": (
+                "Security deposit records are inconsistent. "
+                "Please review the payment history."
+            )
+        }, status=400)
+
+    if deposit_refund != deposit_held:
+
+        return JsonResponse({
+            "error": (
+                "The full held security deposit "
+                "must be refunded."
+            )
+        }, status=400)
+
+    # RECORD RENTAL REFUND
+
+    if rental_refund > 0:
+
+        Payment.objects.create(
+            company=request.company,
+            rental_booking=booking,
+            amount=rental_refund,
+            payment_method=refund_method,
+            payment_type="REFUND",
+            expense_category="rental",
+            transaction_reference=refund_reference,
+            notes=f"Booking cancellation refund: {reason}"
+        )
+
+    # RECORD SECURITY DEPOSIT REFUND
+
+    if deposit_refund > 0:
+
+        Payment.objects.create(
+            company=request.company,
+            rental_booking=booking,
+            amount=deposit_refund,
+            payment_method=refund_method,
+            payment_type="REFUND",
+            expense_category="deposit",
+            transaction_reference=refund_reference,
+            notes=(
+                f"Security deposit refunded "
+                f"on cancellation: {reason}"
+            )
+        )
+
+    # UPDATE BOOKING
+
+    booking.status = "CANCELLED"
+    booking.cancelled_at = timezone.now()
+    booking.cancellation_reason = reason
+
+    booking.refunded_amount = deposit_refund
+    booking.deducted_amount = Decimal("0.00")
+    booking.deposit_status = "refunded"
+
+    booking.save(
+        update_fields=[
+            "status",
+            "cancelled_at",
+            "cancellation_reason",
+            "refunded_amount",
+            "deducted_amount",
+            "deposit_status"
+        ]
+    )
+
+    # DO NOT CHANGE PHYSICAL UNIT STATUS
+    # The same unit may have another active rental.
+    # CANCELLED status releases this booking's reservation.
+
+    total_refund = rental_refund + deposit_refund
+
+    return JsonResponse({
+
+        "message": "Booking cancelled successfully.",
+
+        "order_id": booking.id,
+
+        "status": booking.status,
+
+        "rental_refund": float(rental_refund),
+
+        "deposit_refund": float(deposit_refund),
+
+        "total_refund": float(total_refund),
+
+        "retained_amount": float(
+            advance_paid - rental_refund
+        ),
+
+        "due_amount": 0
+
+    })
+
+
+
 
 # BARCODE ENDPOINTS
 @api_view(["GET"])

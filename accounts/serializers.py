@@ -12,6 +12,7 @@ from rest_framework import serializers
 
 from .models import Company, CompanyMember
 from .image_utils import validate_and_clean_image
+import re
 
 User = get_user_model()
 
@@ -41,6 +42,14 @@ class CompanyRegistrationSerializer(serializers.Serializer):
         max_length=128,
         trim_whitespace=False,
     )
+
+    def validate_phone(self, value):
+        value = value.strip()
+        if value and not re.fullmatch(r"[0-9]{10}", value):
+            raise serializers.ValidationError(
+                "Phone number must contain exactly 10 digits."
+            )
+        return value
 
 
     def validate_email(self, value):

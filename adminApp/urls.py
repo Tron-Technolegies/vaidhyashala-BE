@@ -28,6 +28,7 @@ urlpatterns = [
     path('orders/<int:order_id>/return/', views.return_rental_order, name='return_rental_order'),
     path('orders/<int:order_id>/pickup/', views.pickup_rental_order, name='pickup_rental_order'),
     path('orders/<int:order_id>/delete/', views.delete_rental_order, name='delete_rental_order'),
+    path('orders/<int:order_id>/cancel/',views.cancel_rental_order,name='cancel_rental_order'),
     
     path('items/check-availability/', views.check_item_availability, name='check_item_availability'),
     path('items/<int:item_id>/history/', views.get_item_history, name='get_item_history'),
@@ -110,4 +111,5 @@ urlpatterns = [
     path("accessories/categories/create/",views.create_accessory_category,name="create_accessory_category"),
     path("expense-categories/",views.expense_categories,name="expense_categories"),
     path("expenses/",views.get_all_expenses,name="get_all_expenses"),
+    
 ]

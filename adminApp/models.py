@@ -283,6 +283,7 @@ class PhysicalUnit(CompanyOwnedModel):
         ('rented', 'Rented'),
         ('washing', 'In Washing'),
         ('repair', 'Under Repair'),
+        ('restoration_pending', 'Restoration Pending'),
         ('damaged', 'Damaged'),
         ('retired', 'Retired'),
     ]
@@ -476,6 +477,18 @@ class RentalBooking(CompanyOwnedModel):
     is_returned = models.BooleanField(default=False, db_index=True)
     collected_at = models.DateTimeField(null=True, blank=True)
     returned_at = models.DateTimeField(null=True, blank=True)
+    # Cancellation details
+
+    cancelled_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    cancellation_reason = models.CharField(
+        max_length=500,
+        blank=True,
+        default=""
+    )
 
     # Security Deposit Logic
     security_deposit = models.DecimalField(max_digits=10, decimal_places=2, default=0)
@@ -498,32 +511,48 @@ class RentalBooking(CompanyOwnedModel):
             self.number_of_days = (self.return_date - self.rental_date).days
         super().save(*args, **kwargs)
 
+    @transaction.atomic
     def mark_as_returned(self, next_status="available"):
-    
-        if not self.is_returned:
 
-            self.is_returned = True
-            self.status = "RETURNED"
-            self.returned_at = timezone.now()
+        if self.is_returned:
+            return
 
-            items = self.items.filter(
+        restoration_product_ids = set(
+            self.alterations.filter(
                 company_id=self.company_id,
-                product__company_id=self.company_id
+                product__company_id=self.company_id,
+                restore_after_return=True
+            ).values_list("product_id", flat=True)
+        )
+
+        self.is_returned = True
+        self.status = "RETURNED"
+        self.returned_at = timezone.now()
+
+        items = self.items.filter(
+            company_id=self.company_id,
+            product__company_id=self.company_id
+        )
+
+        for item in items:
+
+            if not item.unit_id:
+                continue
+
+            unit_status = next_status
+
+            if item.product_id in restoration_product_ids:
+                unit_status = "restoration_pending"
+
+            PhysicalUnit.objects.filter(
+                id=item.unit_id,
+                company_id=self.company_id,
+                product_id=item.product_id
+            ).update(
+                status=unit_status
             )
 
-            for item in items:
-
-                if item.unit_id:
-
-                    PhysicalUnit.objects.filter(
-                        id=item.unit_id,
-                        company_id=self.company_id,
-                        product_id=item.product_id
-                    ).update(
-                        status=next_status
-                    )
-
-            self.save()
+        self.save()
 
     @property
     def advance_paid(self):
@@ -558,11 +587,17 @@ class RentalBooking(CompanyOwnedModel):
             Decimal("0")
         )
 
-        return income - refunds 
+        return income - refunds
 
     @property
     def due_amount(self):
-        return (self.rental_amount - self.discount_amount) - self.advance_paid
+
+        if self.status == "CANCELLED":
+            return Decimal("0")
+
+        return (
+            self.rental_amount - self.discount_amount
+        ) - self.advance_paid
 
 
 class Material(CompanyOwnedModel):
