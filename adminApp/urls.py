@@ -111,5 +111,7 @@ urlpatterns = [
     path("accessories/categories/create/",views.create_accessory_category,name="create_accessory_category"),
     path("expense-categories/",views.expense_categories,name="expense_categories"),
     path("expenses/",views.get_all_expenses,name="get_all_expenses"),
+
+    path("alterations/<int:alteration_id>/update/",views.update_alteration,name="update_alteration"),
     
 ]
