@@ -52,6 +52,24 @@ class Company(models.Model):
         default=SubscriptionStatus.TRIAL,
     )
 
+
+        # GST SETTINGS
+
+    gst_enabled = models.BooleanField(
+        default=False,
+    )
+
+    gstin = models.CharField(
+        max_length=15,
+        blank=True,
+        default="",
+    )
+
+    gst_state_code = models.CharField(
+        max_length=2,
+        blank=True,
+        default="",
+    )
     # FREE TRIAL
 
     trial_started_at = models.DateTimeField(

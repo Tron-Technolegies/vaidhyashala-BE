@@ -8,14 +8,33 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
-
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
 from rest_framework_simplejwt.token_blacklist.models import (
     OutstandingToken,
     BlacklistedToken,
 )
+from rest_framework import serializers
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 
+class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
+    
+    email = serializers.EmailField()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        self.fields.pop(self.username_field, None)
+
+    def validate(self, attrs):
+        email = attrs.pop("email")
+
+        attrs[self.username_field] = email
+
+        return super().validate(attrs)
 class LoginView(TokenObtainPairView):
+    serializer_class = EmailTokenObtainPairSerializer
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "login"
 
@@ -188,3 +207,44 @@ class ChangePasswordView(APIView):
             },
             status=200,
         )
+
+
+class LogoutView(APIView):
+    
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+
+        refresh_token = request.data.get("refresh")
+
+        if not refresh_token:
+            return Response(
+                {"detail": "Refresh token is required."},
+                status=400,
+            )
+
+        try:
+            token = RefreshToken(refresh_token)
+
+            # Ensure the refresh token belongs to the logged-in user
+            if str(token["user_id"]) != str(request.user.id):
+                return Response(
+                    {"detail": "Invalid refresh token."},
+                    status=401,
+                )
+
+            token.blacklist()
+
+            return Response(
+                {
+                    "success": True,
+                    "message": "Logged out successfully."
+                },
+                status=200,
+            )
+
+        except (TokenError, InvalidToken):
+            return Response(
+                {"detail": "Invalid or expired refresh token."},
+                status=400,
+            )

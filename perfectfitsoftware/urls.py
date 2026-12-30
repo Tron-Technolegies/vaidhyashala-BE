@@ -3,9 +3,7 @@ from django.urls import path, include
 
 from accounts.media_views import serve_company_media
 
-
 urlpatterns = [
-
     path("admin/", admin.site.urls),
 
     path(
@@ -20,5 +18,4 @@ urlpatterns = [
         "api/accounts/",
         include("accounts.urls")
     ),
-
 ]
