@@ -7,6 +7,8 @@ from .auth_views import (
     CurrentUserView,
     ChangePasswordView,
     LogoutView, 
+    ForgotPasswordView,
+    ResetPasswordView,
 )
 
 from rest_framework_simplejwt.views import TokenRefreshView
@@ -29,6 +31,17 @@ urlpatterns = [
         "auth/token/refresh/",
         TokenRefreshView.as_view(),
         name="token_refresh"
+    ),
+
+    path(
+    "auth/forgot-password/",
+    ForgotPasswordView.as_view(),
+    name="forgot_password",
+    ),
+    path(
+        "auth/reset-password/",
+        ResetPasswordView.as_view(),
+        name="reset_password",
     ),
 
     # CUSTOMERS

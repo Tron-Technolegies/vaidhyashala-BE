@@ -16,8 +16,18 @@ from rest_framework_simplejwt.token_blacklist.models import (
 )
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+import logging
 
+from django.conf import settings
+from django.contrib.auth.tokens import default_token_generator
+from django.utils.encoding import force_bytes, force_str
+from django.utils.http import (
+    urlsafe_base64_encode,
+    urlsafe_base64_decode,
+)
 
+from accounts.email_service import send_email
+from rest_framework.permissions import AllowAny, IsAuthenticated
 class EmailTokenObtainPairSerializer(TokenObtainPairSerializer):
     
     email = serializers.EmailField()
@@ -248,3 +258,171 @@ class LogoutView(APIView):
                 {"detail": "Invalid or expired refresh token."},
                 status=400,
             )
+
+
+
+class ForgotPasswordView(APIView):
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "password_reset"
+
+    def post(self, request):
+
+        email = request.data.get("email", "").strip().lower()
+
+        generic_response = {
+            "success": True,
+            "message": (
+                "If an account exists with this email, "
+                "a password reset link will be sent."
+            ),
+        }
+
+        if not email:
+            return Response(
+                {"detail": "Email is required."},
+                status=400,
+            )
+
+        User = get_user_model()
+
+        user = User.objects.filter(
+            email__iexact=email,
+            is_active=True,
+        ).first()
+
+        if not user:
+            return Response(generic_response, status=200)
+
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = default_token_generator.make_token(user)
+
+        reset_link = (
+            f"{settings.FRONTEND_URL}/reset-password/"
+            f"{uid}/{token}/"
+        )
+
+        html_content = f"""
+        <div style="font-family: Arial, sans-serif; padding: 20px;">
+            <h2>Password Reset Request</h2>
+            <p>Hello {user.first_name or user.username},</p>
+            <p>We received a request to reset your Mangalodayam password.</p>
+            <p>
+                <a href="{reset_link}"
+                   style="background:#1677ff;color:white;
+                   padding:12px 20px;text-decoration:none;
+                   border-radius:5px;">
+                    Reset Password
+                </a>
+            </p>
+            <p>This link expires in 24 hours.</p>
+            <p>If you did not request this, please ignore this email.</p>
+        </div>
+        """
+
+        try:
+            send_email(
+                to_email=user.email,
+                subject="Mangalodayam - Reset Your Password",
+                html_content=html_content,
+            )
+
+        except Exception:
+            logging.exception("Password reset email failed")
+
+        return Response(generic_response, status=200)
+
+
+
+class ResetPasswordView(APIView):
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "password_reset"
+
+    @transaction.atomic
+    def post(self, request):
+
+        uid = request.data.get("uid")
+        token = request.data.get("token")
+        new_password = request.data.get("new_password")
+        confirm_password = request.data.get("confirm_password")
+
+        if not all(
+            isinstance(value, str) and value
+            for value in (
+                uid,
+                token,
+                new_password,
+                confirm_password,
+            )
+        ):
+            return Response(
+                {"detail": "All fields are required."},
+                status=400,
+            )
+
+        if new_password != confirm_password:
+            return Response(
+                {"detail": "Passwords do not match."},
+                status=400,
+            )
+
+        User = get_user_model()
+
+        try:
+            user_id = force_str(urlsafe_base64_decode(uid))
+
+            user = User.objects.select_for_update().get(
+                pk=user_id,
+                is_active=True,
+            )
+
+        except (ValueError, TypeError, OverflowError, User.DoesNotExist):
+            return Response(
+                {"detail": "Invalid or expired reset link."},
+                status=400,
+            )
+
+        # Verify token
+        if not default_token_generator.check_token(user, token):
+            return Response(
+                {"detail": "Invalid or expired reset link."},
+                status=400,
+            )
+
+        # Validate password strength
+        try:
+            validate_password(new_password, user=user)
+
+        except ValidationError as error:
+            return Response(
+                {"detail": " ".join(error.messages)},
+                status=400,
+            )
+
+        # Update password
+        user.set_password(new_password)
+        user.save(update_fields=["password"])
+
+        # Invalidate existing refresh tokens
+        tokens = OutstandingToken.objects.filter(
+            user=user,
+            expires_at__gt=timezone.now(),
+        )
+
+        for outstanding_token in tokens:
+            BlacklistedToken.objects.get_or_create(
+                token=outstanding_token
+            )
+
+        return Response(
+            {
+                "success": True,
+                "message": "Password reset successfully. Please login again.",
+            },
+            status=200,
+        )

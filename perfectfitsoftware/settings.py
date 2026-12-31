@@ -149,13 +149,14 @@ AUTH_PASSWORD_VALIDATORS = [
 
 
 # CORS CONFIGURATION
+# CORS CONFIGURATION
 CORS_ALLOW_ALL_ORIGINS = False
 
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
         "CORS_ALLOWED_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173"
+        "http://localhost:5173,http://127.0.0.1:5174,https://mangoladayam-vaiydyasala.netlify.app"
     ).split(",")
     if origin.strip()
 ]
@@ -215,10 +216,13 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 
 # EMAIL CONFIGURATION
-EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+
+if IS_RENDER:
+    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+else:
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 
 EMAIL_HOST = os.getenv("EMAIL_HOST", "smtp.gmail.com")
-
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 
 EMAIL_USE_TLS = (
@@ -226,11 +230,17 @@ EMAIL_USE_TLS = (
 )
 
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
-
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
 
-DEFAULT_FROM_EMAIL = EMAIL_HOST_USER or "webmaster@localhost"
+DEFAULT_FROM_EMAIL = os.getenv(
+    "DEFAULT_FROM_EMAIL",
+    "onboarding@resend.dev"
+)
 
+FRONTEND_URL = os.getenv(
+    "FRONTEND_URL",
+    "http://localhost:5173"
+).rstrip("/")
 
 from datetime import timedelta
 
@@ -254,6 +264,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "login": "10/min",
         "company_register": "5/hour",
+        "password_reset": "5/hour",
     },
 }
 
@@ -296,3 +307,7 @@ if IS_RENDER:
     SECURE_HSTS_INCLUDE_SUBDOMAINS = False
 
     SECURE_HSTS_PRELOAD = False
+
+
+    # Password reset link expires after 24 hours
+PASSWORD_RESET_TIMEOUT = 60 * 60 * 24
