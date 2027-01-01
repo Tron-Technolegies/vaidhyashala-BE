@@ -239,6 +239,8 @@ FRONTEND_URL = os.getenv(
     "http://localhost:5173"
 ).rstrip("/")
 
+
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
 from datetime import timedelta
 
 
