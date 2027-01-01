@@ -723,12 +723,12 @@ def expense_categories(request):
 
 
 
+
 @api_view(["POST"])
 @permission_classes([IsActiveCompanyOwner])
 def add_expense(request):
 
     company = request.company
-
     data = request.data
 
     amount = serializers.DecimalField(
@@ -750,26 +750,14 @@ def add_expense(request):
         data.get("category", "other")
     )
 
-    default_categories = dict(
-        DEFAULT_EXPENSE_CATEGORIES
+    default_categories = dict(DEFAULT_EXPENSE_CATEGORIES)
+
+    # Resolve category to an ExpenseCategory object
+    expense_category, created = ExpenseCategory.objects.get_or_create(
+        company=company,
+        name__iexact=category,
+        defaults={"name": category}
     )
-
-    # VALIDATE DEFAULT OR COMPANY CUSTOM CATEGORY
-
-    if category not in default_categories:
-
-        custom_category = ExpenseCategory.objects.filter(
-            company=company,
-            name__iexact=category
-        ).first()
-
-        if not custom_category:
-
-            return JsonResponse({
-                "error": "Invalid expense category"
-            }, status=400)
-
-        category = custom_category.name
 
     description = serializers.CharField(
         allow_blank=True,
@@ -783,7 +771,7 @@ def add_expense(request):
         amount=amount,
         payment_method=method,
         payment_type="EXPENSE",
-        expense_category=category,
+        expense_category=expense_category,
         notes=description
     )
 
@@ -868,7 +856,7 @@ def get_financial_dashboard_data(request):
             end_date
         )
     ).exclude(
-        expense_category="deposit"
+        expense_category__name__iexact="deposit"
     )
 
     # 1. Financial Summary
@@ -959,11 +947,6 @@ def get_financial_dashboard_data(request):
 
     # 3. Expense Distribution
 
-    category_map = {
-        **dict(Payment.CATEGORY),
-        **dict(DEFAULT_EXPENSE_CATEGORIES),
-    }
-
     expense_payments = payments.filter(
         payment_type__iexact="EXPENSE"
     )
@@ -976,8 +959,8 @@ def get_financial_dashboard_data(request):
 
     categories = (
         expense_payments
-        .values("expense_category")
-        .annotate(total=Sum("amount"))
+            .values("expense_category__name")
+            .annotate(total=Sum("amount"))
     )
 
     distribution = []
@@ -994,13 +977,10 @@ def get_financial_dashboard_data(request):
             else 0
         )
 
-        category_value = category["expense_category"]
+        category_value = category["expense_category__name"]
 
         distribution.append({
-            "name": category_map.get(
-                category_value,
-                category_value or "Other Expense"
-            ),
+            "name": category_value or "Other Expense",
             "percent": percentage,
             "amount": amount
         })
@@ -1021,9 +1001,10 @@ def get_financial_dashboard_data(request):
 
     for tx in recent_txs:
 
-        category_name = category_map.get(
-            tx.expense_category,
-            tx.expense_category or "Other Expense"
+        category_name = (
+            tx.expense_category.name
+            if tx.expense_category
+            else "Other Expense"
         )
 
         recent_expenses.append({
@@ -1100,9 +1081,8 @@ def export_monthly_data(request):
             start_date,
             end_date
         )
-    ).exclude(
-        expense_category="deposit"
-    ).order_by("-created_at")
+    ).exclude(expense_category__name__iexact="deposit"
+              ).order_by("-created_at")
 
     response = HttpResponse(
         content_type="text/csv"
@@ -1127,10 +1107,6 @@ def export_monthly_data(request):
         "Description"
     ])
 
-    category_map = {
-        **dict(Payment.CATEGORY),
-        **dict(DEFAULT_EXPENSE_CATEGORIES),
-    }
 
     def safe_csv_text(value):
 
@@ -1154,10 +1130,9 @@ def export_monthly_data(request):
             transaction.get_payment_type_display(),
 
             safe_csv_text(
-                category_map.get(
-                    transaction.expense_category,
-                    transaction.expense_category
-                )
+                transaction.expense_category.name
+                if transaction.expense_category
+                else ""
             ),
 
             str(transaction.amount),
@@ -1230,7 +1205,7 @@ def validate_payment_batch(payments_data, payable_amount):
 def calculate_financial_totals(payments):
     
     business_payments = payments.exclude(
-        expense_category="deposit"
+        expense_category__name__iexact="deposit"
     )
 
     totals = business_payments.aggregate(
@@ -1279,7 +1254,7 @@ def get_all_expenses(request):
         company=company,
         payment_type__iexact="EXPENSE"
     ).exclude(
-        expense_category="deposit"
+        expense_category__name__iexact="deposit"
     )
 
     # DATE FILTERS
@@ -1350,18 +1325,14 @@ def get_all_expenses(request):
 
     page = paginator.get_page(page_number)
 
-    category_map = {
-        **dict(Payment.CATEGORY),
-        **dict(DEFAULT_EXPENSE_CATEGORIES),
-    }
-
     results = []
 
     for expense in page.object_list:
 
-        category_name = category_map.get(
-            expense.expense_category,
-            expense.expense_category or "Other Expense"
+        category_name = (
+            expense.expense_category.name
+            if expense.expense_category
+            else "Other Expense"
         )
 
         results.append({
@@ -1373,7 +1344,11 @@ def get_all_expenses(request):
 
             "category": category_name,
 
-            "category_value": expense.expense_category,
+            "category_value": (
+                    expense.expense_category.name
+                    if expense.expense_category
+                    else ""
+                ),
 
             "description": expense.notes or "",
 
