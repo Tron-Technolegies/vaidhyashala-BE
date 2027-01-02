@@ -47,6 +47,7 @@ class CategorySerializer(serializers.ModelSerializer):
         exclude = ("company",)
 
 
+
 class ProductSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(
         source="category.name",
@@ -59,7 +60,11 @@ class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         exclude = ("company",)
-        read_only_fields = ("code", "created_at", "updated_at")
+        read_only_fields = (
+            "code",
+            "created_at",
+            "updated_at",
+        )
 
     def get_total_stock(self, obj):
         return sum(
@@ -73,6 +78,53 @@ class ProductSerializer(serializers.ModelSerializer):
             for batch in obj.batches.all()
         )
 
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+
+        company = self.context.get("company")
+        request = self.context.get("request")
+
+        if company is None and request is not None:
+            company = getattr(request, "company", None)
+
+        name = attrs.get(
+            "name",
+            self.instance.name if self.instance else ""
+        )
+
+        category = attrs.get(
+            "category",
+            self.instance.category if self.instance else None
+        )
+
+        size = attrs.get(
+            "size",
+            self.instance.size if self.instance else ""
+        )
+
+        if company and category and name:
+            duplicates = Product.objects.filter(
+                company=company,
+                category=category,
+                name__iexact=name.strip(),
+                size__iexact=(size or "").strip()
+            )
+
+            if self.instance:
+                duplicates = duplicates.exclude(
+                    pk=self.instance.pk
+                )
+
+            if duplicates.exists():
+                raise serializers.ValidationError({
+                    "name": (
+                        "A product with this name, category "
+                        "and size already exists."
+                    )
+                })
+
+        return attrs
     def validate_category(self, category):
         company = self.context.get("company")
         request = self.context.get("request")
@@ -86,6 +138,36 @@ class ProductSerializer(serializers.ModelSerializer):
             )
 
         return category
+
+    def validate_name(self, value):
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Product name is required."
+            )
+
+        return value
+
+    def validate_size(self, value):
+        return (value or "").strip()
+
+    def validate_selling_price(self, value):
+        if value < 0:
+            raise serializers.ValidationError(
+                "Selling price cannot be negative."
+            )
+
+        return value
+
+    def validate_purchase_price(self, value):
+        if value < 0:
+            raise serializers.ValidationError(
+                "Purchase price cannot be negative."
+            )
+
+        return value
+
 
 class SupplierSerializer(serializers.ModelSerializer):
     class Meta:

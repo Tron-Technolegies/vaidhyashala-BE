@@ -14,3 +14,4 @@ whitenoise
 dj-database-url==3.1.2
 cloudinary
 resend==2.61.3
+openpyxl>=3.1,<4

@@ -34,7 +34,8 @@ import re
 from django.http import JsonResponse
 import json
 
-
+from openpyxl import load_workbook
+from django.db import transaction
 
 
 from django.db import transaction
@@ -2441,3 +2442,362 @@ def generate_sale_invoice(request, sale_id):
     document.build(story)
 
     return response
+
+
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, IsActiveCompanyOwner])
+def bulk_upload_products(request):
+
+    company = get_company(request)
+    excel_file = request.FILES.get("file")
+
+    if not excel_file:
+        return Response(
+            {"error": "Please upload an Excel file."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not excel_file.name.lower().endswith(".xlsx"):
+        return Response(
+            {"error": "Only .xlsx files are supported."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    import re
+    from openpyxl import load_workbook
+
+    def normalize(value):
+        if value is None:
+            return ""
+
+        return re.sub(
+            r"[^a-z0-9]",
+            "",
+            str(value).strip().lower()
+        )
+
+    def get_size(value):
+        if value is None:
+            return None
+
+        value = str(value).strip().lower()
+
+        if re.fullmatch(r"\d+(\.\d+)?\s*(ml|g|kg|l)", value):
+            return value.replace(" ", "")
+
+        return None
+
+    def get_category(name):
+        name = str(name).strip() or "General"
+
+        category = Category.objects.filter(
+            company=company,
+            name__iexact=name
+        ).first()
+
+        if category:
+            return category
+
+        prefix_base = re.sub(
+            r"[^A-Z]",
+            "",
+            name.upper()
+        )[:3] or "CAT"
+
+        prefix = prefix_base
+        counter = 1
+
+        while Category.objects.filter(
+            company=company,
+            prefix=prefix
+        ).exists():
+            counter += 1
+            prefix = f"{prefix_base}{counter}"
+
+        return Category.objects.create(
+            company=company,
+            name=name,
+            prefix=prefix
+        )
+
+    try:
+        workbook = load_workbook(
+            excel_file,
+            read_only=True,
+            data_only=True
+        )
+
+        sheet = workbook.active
+
+        rows = list(sheet.iter_rows(values_only=True))
+
+        if not rows:
+            workbook.close()
+
+            return Response(
+                {"error": "Excel file is empty."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Detect header columns from the first 15 rows
+        name_col = None
+        category_col = None
+        size_col = None
+        selling_col = None
+        purchase_col = None
+
+        name_header_row = None
+        size_columns = {}
+
+        for row_index, row in enumerate(rows[:15]):
+
+            for col_index, value in enumerate(row):
+
+                header = normalize(value)
+
+                if header in (
+                    "name",
+                    "productname",
+                    "itemname",
+                    "product"
+                ):
+                    name_col = col_index
+                    name_header_row = row_index
+
+                elif header in ("category", "categoryname"):
+                    category_col = col_index
+
+                elif header == "size":
+                    size_col = col_index
+
+                elif header in (
+                    "sellingprice",
+                    "saleprice",
+                    "mrp",
+                    "maximumretailprice",
+                    "price"
+                ):
+                    selling_col = col_index
+
+                elif header in (
+                    "purchaseprice",
+                    "costprice",
+                    "buyingprice"
+                ):
+                    purchase_col = col_index
+
+                detected_size = get_size(value)
+
+                if detected_size:
+                    size_columns[col_index] = detected_size
+
+        if name_col is None:
+            workbook.close()
+
+            return Response(
+                {
+                    "error": (
+                        "Product name column not found. "
+                        "Use a header like Product Name or Name."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Long format: Product Name | Size | Selling Price
+        long_format = (
+            size_col is not None
+            and selling_col is not None
+        )
+
+        # Wide format: Product Name | 450ml | 200ml | 100ml
+        wide_format = bool(size_columns)
+
+        if not long_format and not wide_format:
+            workbook.close()
+
+            return Response(
+                {
+                    "error": (
+                        "Could not detect product size and price columns."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        created_count = 0
+        skipped_count = 0
+        errors = []
+
+        start_row = (
+            max(
+                name_header_row or 0,
+                max(
+                    (
+                        i for i, row in enumerate(rows[:15])
+                        if any(get_size(v) for v in row)
+                    ),
+                    default=0
+                )
+            ) + 1
+        )
+
+        with transaction.atomic():
+
+            for row_number, row in enumerate(
+                rows[start_row:],
+                start=start_row + 1
+            ):
+
+                name = (
+                    row[name_col]
+                    if name_col < len(row)
+                    else None
+                )
+
+                if not name or not str(name).strip():
+                    continue
+
+                name = str(name).strip()
+
+                category_name = (
+                    row[category_col]
+                    if category_col is not None
+                    and category_col < len(row)
+                    and row[category_col]
+                    else request.data.get(
+                        "category_name",
+                        "General"
+                    )
+                )
+
+                category_name = str(category_name).strip()
+
+                if not category_name:
+                    category_name = "General"
+
+                category = get_category(category_name)
+                product_entries = []
+
+                if long_format:
+
+                    size = (
+                        row[size_col]
+                        if size_col < len(row)
+                        else None
+                    )
+
+                    price = (
+                        row[selling_col]
+                        if selling_col < len(row)
+                        else None
+                    )
+
+                    purchase_price = (
+                        row[purchase_col]
+                        if purchase_col is not None
+                        and purchase_col < len(row)
+                        else 0
+                    )
+
+                    product_entries.append(
+                        (size, price, purchase_price)
+                    )
+
+                else:
+
+                    for column, size in size_columns.items():
+
+                        price = (
+                            row[column]
+                            if column < len(row)
+                            else None
+                        )
+
+                        if price is not None and price != "":
+                            product_entries.append(
+                                (size, price, 0)
+                            )
+
+                for size, price, purchase_price in product_entries:
+
+                    try:
+                        size = str(size).strip()
+
+                        if not size:
+                            raise ValueError("Size is required.")
+
+                        if price is None or str(price).strip() == "":
+                            raise ValueError(
+                                "Selling price is required."
+                            )
+
+                        existing = Product.objects.filter(
+                            company=company,
+                            category=category,
+                            name__iexact=name,
+                            size__iexact=size
+                        ).exists()
+
+                        if existing:
+                            skipped_count += 1
+                            continue
+
+                        product_data = {
+                            "name": name,
+                            "category": category.id,
+                            "size": size,
+                            "selling_price": price,
+                            "purchase_price": (
+                                purchase_price or 0
+                            )
+                        }
+
+                        serializer = ProductSerializer(
+                            data=product_data,
+                            context={
+                                "request": request,
+                                "company": company
+                            }
+                        )
+
+                        if serializer.is_valid():
+
+                            serializer.save(company=company)
+                            created_count += 1
+
+                        else:
+                            errors.append({
+                                "row": row_number,
+                                "product": name,
+                                "size": size,
+                                "error": serializer.errors
+                            })
+
+                    except Exception as error:
+
+                        errors.append({
+                            "row": row_number,
+                            "product": name,
+                            "size": str(size),
+                            "error": str(error)
+                        })
+
+        workbook.close()
+
+        return Response({
+            "message": "Bulk upload completed.",
+            "created": created_count,
+            "skipped": skipped_count,
+            "failed": len(errors),
+            "errors": errors
+        }, status=status.HTTP_200_OK)
+
+    except Exception as error:
+
+        return Response(
+            {"error": str(error)},
+            status=status.HTTP_400_BAD_REQUEST
+        )

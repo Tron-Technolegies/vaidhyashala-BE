@@ -62,11 +62,8 @@ urlpatterns = [
 
     # PRODUCTS
     path("products/", views.products, name="products"),
-    path(
-        "products/<int:product_id>/",
-        views.product_detail,
-        name="product_detail"
-    ),
+    path("products/bulk-upload/",views.bulk_upload_products,name="bulk_upload_products"),
+    path("products/<int:product_id>/",views.product_detail,name="product_detail"),
 
     # SUPPLIERS
     path("suppliers/", views.suppliers, name="suppliers"),

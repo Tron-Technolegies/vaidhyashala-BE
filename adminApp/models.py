@@ -92,6 +92,11 @@ class Category(CompanyOwnedModel):
 
 class Product(CompanyOwnedModel):
     name = models.CharField(max_length=255)
+    size = models.CharField(
+        max_length=50,
+        blank=True,
+        default=""
+    )
 
     category = models.ForeignKey(
         Category,
