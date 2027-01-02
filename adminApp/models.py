@@ -149,8 +149,8 @@ class Product(CompanyOwnedModel):
             )
         ]
 
-    def save(self, *args, **kwargs):
 
+    def save(self, *args, **kwargs):
         if not self.company_id:
             raise ValidationError("Company is required.")
 
@@ -159,21 +159,14 @@ class Product(CompanyOwnedModel):
                 "Category does not belong to this company."
             )
 
-        with transaction.atomic():
+        if not self.code:
+            self.code = generate_company_code(
+                Product,
+                self.company_id,
+                self.category.prefix
+            )
 
-            if not self.code:
-
-                Company.objects.select_for_update().get(
-                    pk=self.company_id
-                )
-
-                self.code = generate_company_code(
-                    Product,
-                    self.company_id,
-                    self.category.prefix
-                )
-
-            super().save(*args, **kwargs)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.name} ({self.code})"
