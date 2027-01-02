@@ -49,7 +49,7 @@ class Company(models.Model):
     subscription_status = models.CharField(
         max_length=20,
         choices=SubscriptionStatus.choices,
-        default=SubscriptionStatus.TRIAL,
+        default=SubscriptionStatus.ACTIVE,
     )
 
 
@@ -128,21 +128,16 @@ class Company(models.Model):
         if not self.is_active:
             return False
 
+        if self.subscription_status == self.SubscriptionStatus.ACTIVE:
+            return (
+                self.subscription_ends_at is None
+                or timezone.now() < self.subscription_ends_at
+            )
+
         if self.subscription_status == self.SubscriptionStatus.TRIAL:
             return self.is_trial_active
 
-        if self.subscription_status == self.SubscriptionStatus.ACTIVE:
-            return (
-                self.subscription_ends_at is not None
-                and timezone.now() < self.subscription_ends_at
-            )
-
         return False
-
-
-    def __str__(self):
-        return self.name
-
 
 # COMPANY USER MODEL
 

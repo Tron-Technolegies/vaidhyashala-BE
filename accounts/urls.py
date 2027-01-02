@@ -1,7 +1,6 @@
 from django.urls import path
 
 from .views import (
-    CompanyRegistrationView,
     CompanyProfileView,
 )
 
@@ -18,9 +17,6 @@ from .platform_views import (
 urlpatterns = [
 
     # COMPANY REGISTRATION
-
-    path("register/",CompanyRegistrationView.as_view(),name="company_register"),
-
     path("profile/",CompanyProfileView.as_view(),name="company_profile"),
 
     # PLATFORM ADMIN DASHBOARD

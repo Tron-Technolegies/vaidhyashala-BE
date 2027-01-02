@@ -1,8 +1,7 @@
-from django.http import JsonResponse
 
+from django.http import JsonResponse
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import InvalidToken
-
 from rest_framework.exceptions import AuthenticationFailed
 
 
@@ -12,6 +11,8 @@ class JWTAuthenticationMiddleware:
         "/api/auth/login/",
         "/api/auth/refresh/",
         "/api/auth/logout/",
+        "/api/auth/forgot-password/",
+        "/api/auth/reset-password/",
     }
 
     def __init__(self, get_response):
@@ -19,18 +20,14 @@ class JWTAuthenticationMiddleware:
         self.jwt_authentication = JWTAuthentication()
 
     def __call__(self, request):
-
         path = request.path_info
 
-        # Protect API endpoints only
         if not path.startswith("/api/"):
             return self.get_response(request)
 
-        # Allow CORS preflight requests
         if request.method == "OPTIONS":
             return self.get_response(request)
 
-        # Allow public authentication endpoints
         if path in self.PUBLIC_PATHS:
             return self.get_response(request)
 
@@ -39,36 +36,20 @@ class JWTAuthenticationMiddleware:
 
             if auth_result is None:
                 return JsonResponse(
-                    {
-                        "detail": "Authentication credentials were not provided."
-                    },
+                    {"detail": "Authentication credentials were not provided."},
                     status=401,
                     headers={"WWW-Authenticate": "Bearer"},
                 )
 
             user, token = auth_result
-
             request.user = user
             request.auth = token
 
         except (AuthenticationFailed, InvalidToken):
-
             return JsonResponse(
-                {
-                    "detail": "Invalid or expired access token."
-                },
+                {"detail": "Invalid or expired access token."},
                 status=401,
                 headers={"WWW-Authenticate": "Bearer"},
-            )
-
-        # Temporarily restrict business APIs to administrators
-        # Staff-level permissions will be implemented later.
-        if path != "/api/auth/me/" and not request.user.is_superuser:
-            return JsonResponse(
-                {
-                    "detail": "You do not have permission to access this resource."
-                },
-                status=403,
             )
 
         return self.get_response(request)

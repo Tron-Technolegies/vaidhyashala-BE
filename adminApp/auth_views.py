@@ -49,8 +49,9 @@ class LoginView(TokenObtainPairView):
     throttle_scope = "login"
 
 
+
 class CurrentUserView(APIView):
-    
+
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -65,25 +66,16 @@ class CurrentUserView(APIView):
 
         company_data = None
 
-        role = (
-            "platform_admin"
-            if user.is_superuser
-            else None
-        )
+        role = "owner" if membership else None
 
-        if membership:
+        if membership and membership.is_active:
 
             company = membership.company
 
-            role = membership.role
-
             company_data = {
                 "id": company.id,
-
                 "name": company.name,
-
                 "email": company.email,
-
                 "phone": company.phone,
                 "location": company.location,
                 "address": company.address,
@@ -92,49 +84,24 @@ class CurrentUserView(APIView):
                     if company.logo
                     else None
                 ),
-
                 "is_active": company.is_active,
-
-                "subscription_status":
-                    company.subscription_status,
-
-                "trial_started_at":
-                    company.trial_started_at,
-
-                "trial_ends_at":
-                    company.trial_ends_at,
-
-                "trial_days_remaining":
-                    company.trial_days_remaining,
-
-                "is_trial_active":
-                    company.is_trial_active,
-
-                "has_access": (
-                    membership.is_active
-                    and company.has_access
-                ),
+                "gst_enabled": company.gst_enabled,
+                "gstin": company.gstin,
+                "gst_state_code": company.gst_state_code,
             }
 
         return Response({
             "id": user.id,
-
             "username": user.username,
-
             "email": user.email,
-
             "first_name": user.first_name,
-
             "last_name": user.last_name,
-
             "is_superuser": user.is_superuser,
-
             "is_staff": user.is_staff,
-
             "role": role,
-
             "company": company_data,
         })
+
 
 
 class ChangePasswordView(APIView):
