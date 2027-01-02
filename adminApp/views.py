@@ -2447,6 +2447,7 @@ def generate_sale_invoice(request, sale_id):
 
 
 
+
 @api_view(["POST"])
 @permission_classes([IsAuthenticated, IsActiveCompanyOwner])
 def bulk_upload_products(request):
@@ -2454,6 +2455,7 @@ def bulk_upload_products(request):
     from decimal import Decimal, InvalidOperation
     from openpyxl import load_workbook
     from django.db import transaction
+    from rest_framework import serializers
 
     company = get_company(request)
     excel_file = request.FILES.get("file")
@@ -2480,9 +2482,12 @@ def bulk_upload_products(request):
     def get_size(value):
         if value is None:
             return None
+
         value = str(value).strip().lower()
+
         if re.fullmatch(r"\d+(\.\d+)?\s*(ml|g|kg|l)", value):
             return value.replace(" ", "")
+
         return None
 
     try:
@@ -2495,8 +2500,8 @@ def bulk_upload_products(request):
         sheet = workbook.active
         rows = sheet.iter_rows(values_only=True)
 
-        # Read only the first 15 rows for header detection
         header_rows = []
+
         for _ in range(15):
             row = next(rows, None)
             if row is None:
@@ -2515,7 +2520,9 @@ def bulk_upload_products(request):
             for col_index, value in enumerate(row):
                 header = normalize(value)
 
-                if header in ("name", "productname", "itemname", "product"):
+                if header in (
+                    "name", "productname", "itemname", "product"
+                ):
                     name_col = col_index
                     name_header_row = row_index
 
@@ -2531,10 +2538,13 @@ def bulk_upload_products(request):
                 ):
                     selling_col = col_index
 
-                elif header in ("purchaseprice", "costprice", "buyingprice"):
+                elif header in (
+                    "purchaseprice", "costprice", "buyingprice"
+                ):
                     purchase_col = col_index
 
                 detected_size = get_size(value)
+
                 if detected_size:
                     size_columns[col_index] = detected_size
 
@@ -2549,10 +2559,15 @@ def bulk_upload_products(request):
 
         if not long_format and not wide_format:
             return Response(
-                {"error": "Could not detect product size and price columns."},
+                {
+                    "error": (
+                        "Could not detect product size and price columns."
+                    )
+                },
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        # Correctly continue after detected header rows.
         start_row = max(
             name_header_row or 0,
             max(
@@ -2564,21 +2579,93 @@ def bulk_upload_products(request):
             )
         ) + 1
 
-        # Continue from the first row not already read
-        skipped_header_rows = max(0, start_row - len(header_rows))
-        for _ in range(skipped_header_rows):
+        remaining_skip = max(0, start_row - len(header_rows))
+
+        for _ in range(remaining_skip):
             next(rows, None)
+
+        # --------------------------------------------------
+        # FETCH EXISTING DATA ONCE
+        # --------------------------------------------------
+
+        categories = list(
+            Category.objects.filter(company=company)
+        )
+
+        category_map = {
+            category.name.strip().casefold(): category
+            for category in categories
+        }
+
+        used_prefixes = {
+            category.prefix for category in categories
+        }
+
+        existing_products = list(
+            Product.objects.filter(company=company).only(
+                "id", "name", "size", "category_id", "code"
+            )
+        )
+
+        existing_product_keys = {
+            (
+                product.category_id,
+                product.name.strip().casefold(),
+                (product.size or "").strip().casefold()
+            )
+            for product in existing_products
+        }
+
+        # Track next product code per category.
+        next_code_numbers = {}
+
+        for category in categories:
+            prefix = category.prefix
+
+            numbers = []
+
+            for product in existing_products:
+                code = product.code or ""
+
+                if code.startswith(prefix):
+                    suffix = code[len(prefix):]
+
+                    if suffix.isdigit():
+                        numbers.append(int(suffix))
+
+            next_code_numbers[category.id] = (
+                max(numbers, default=0) + 1
+            )
 
         created_count = 0
         skipped_count = 0
         errors = []
 
+        pending_products = []
+
+        # Track Excel duplicates also.
+        seen_excel_keys = set()
+
+        # --------------------------------------------------
+        # PROCESS EXCEL DATA
+        # --------------------------------------------------
+
+        from itertools import chain
+
+        data_rows = chain(header_rows[start_row:], rows)
+
         with transaction.atomic():
+
             for row_number, row in enumerate(
-                rows,
-                start=len(header_rows) + 1
+                data_rows,
+                start=start_row + 1
             ):
-                name = row[name_col] if name_col < len(row) else None
+
+                name = (
+                    row[name_col]
+                    if name_col < len(row)
+                    else None
+                )
 
                 if not name or not str(name).strip():
                     continue
@@ -2593,24 +2680,30 @@ def bulk_upload_products(request):
                     else request.data.get("category_name", "General")
                 )
 
-                category_name = str(category_name).strip() or "General"
+                category_name = (
+                    str(category_name).strip() or "General"
+                )
 
-                prefix_base = re.sub(
-                    r"[^A-Z]", "", category_name.upper()
-                )[:3] or "CAT"
+                category_key = category_name.casefold()
 
-                category = Category.objects.filter(
-                    company=company,
-                    name__iexact=category_name
-                ).first()
+                # --------------------------------------------------
+                # CATEGORY MAPPING
+                # --------------------------------------------------
 
-                if not category:
+                category = category_map.get(category_key)
+
+                if category is None:
+
+                    prefix_base = re.sub(
+                        r"[^A-Z]",
+                        "",
+                        category_name.upper()
+                    )[:3] or "CAT"
+
                     prefix = prefix_base
                     counter = 1
 
-                    while Category.objects.filter(
-                        company=company, prefix=prefix
-                    ).exists():
+                    while prefix in used_prefixes:
                         counter += 1
                         prefix = f"{prefix_base}{counter}"
 
@@ -2620,19 +2713,37 @@ def bulk_upload_products(request):
                         prefix=prefix
                     )
 
+                    category_map[category_key] = category
+                    used_prefixes.add(prefix)
+                    next_code_numbers[category.id] = 1
+
+                # --------------------------------------------------
+                # SIZE AND PRICE ENTRIES
+                # --------------------------------------------------
+
                 if long_format:
+
                     entries = [(
-                        row[size_col] if size_col < len(row) else None,
-                        row[selling_col] if selling_col < len(row) else None,
+                        row[size_col]
+                        if size_col < len(row)
+                        else None,
+
+                        row[selling_col]
+                        if selling_col < len(row)
+                        else None,
+
                         row[purchase_col]
-                        if purchase_col is not None and purchase_col < len(row)
+                        if purchase_col is not None
+                        and purchase_col < len(row)
                         else 0
                     )]
+
                 else:
+
                     entries = [
                         (
                             size,
-                            row[column] if column < len(row) else None,
+                            row[column],
                             0
                         )
                         for column, size in size_columns.items()
@@ -2642,6 +2753,7 @@ def bulk_upload_products(request):
                     ]
 
                 for size, price, purchase_price in entries:
+
                     try:
                         size = str(size or "").strip()
 
@@ -2649,24 +2761,54 @@ def bulk_upload_products(request):
                             raise ValueError("Size is required.")
 
                         if price is None or str(price).strip() == "":
-                            raise ValueError("Selling price is required.")
+                            raise ValueError(
+                                "Selling price is required."
+                            )
 
                         price = Decimal(str(price))
-                        purchase_price = Decimal(str(purchase_price or 0))
+                        purchase_price = Decimal(
+                            str(purchase_price or 0)
+                        )
+
+                        if not price.is_finite() or not purchase_price.is_finite():
+                            raise ValueError("Invalid price value.")
 
                         if price < 0 or purchase_price < 0:
-                            raise ValueError("Prices cannot be negative.")
+                            raise ValueError(
+                                "Prices cannot be negative."
+                            )
 
-                        exists = Product.objects.filter(
-                            company=company,
-                            category=category,
-                            name__iexact=name,
-                            size__iexact=size
-                        ).exists()
+                        if (
+                            price.as_tuple().exponent < -2
+                            or purchase_price.as_tuple().exponent < -2
+                        ):
+                            raise ValueError(
+                                "Prices cannot have more than 2 decimal places."
+                            )
 
-                        if exists:
+                        if price > Decimal("9999999999.99"):
+                            raise ValueError("Selling price is too large.")
+
+                        if purchase_price > Decimal("9999999999.99"):
+                            raise ValueError("Purchase price is too large.")
+
+                        product_key = (
+                            category.id,
+                            name.casefold(),
+                            size.casefold()
+                        )
+
+                        # Existing or repeated Excel product.
+                        if (
+                            product_key in existing_product_keys
+                            or product_key in seen_excel_keys
+                        ):
                             skipped_count += 1
                             continue
+
+                        # --------------------------------------------------
+                        # SERIALIZER VALIDATION
+                        # --------------------------------------------------
 
                         serializer = ProductSerializer(
                             data={
@@ -2682,10 +2824,8 @@ def bulk_upload_products(request):
                             }
                         )
 
-                        if serializer.is_valid():
-                            serializer.save(company=company)
-                            created_count += 1
-                        else:
+                        if not serializer.is_valid():
+
                             errors.append({
                                 "row": row_number,
                                 "product": name,
@@ -2693,13 +2833,83 @@ def bulk_upload_products(request):
                                 "error": serializer.errors
                             })
 
-                    except (ValueError, InvalidOperation, TypeError) as error:
+                            continue
+
+                        # --------------------------------------------------
+                        # PRODUCT CODE GENERATION
+                        # --------------------------------------------------
+
+                        prefix = category.prefix
+
+                        next_number = next_code_numbers.get(
+                            category.id,
+                            1
+                        )
+
+                        product_code = (
+                            f"{prefix}{next_number:03d}"
+                        )
+
+                        next_code_numbers[category.id] = (
+                            next_number + 1
+                        )
+
+                        product = Product(
+                            company=company,
+                            category=category,
+                            name=name,
+                            size=size,
+                            selling_price=price,
+                            purchase_price=purchase_price,
+                            code=product_code
+                        )
+
+                        # Explicit company/category validation.
+                        if product.category.company_id != company.id:
+                            raise ValueError(
+                                "Invalid category for this company."
+                            )
+
+                        pending_products.append(product)
+
+                        existing_product_keys.add(product_key)
+                        seen_excel_keys.add(product_key)
+
+                    except (
+                        ValueError,
+                        InvalidOperation,
+                        TypeError
+                    ) as error:
+
                         errors.append({
                             "row": row_number,
                             "product": name,
                             "size": str(size),
                             "error": str(error)
                         })
+
+            # --------------------------------------------------
+            # BATCH INSERT
+            # --------------------------------------------------
+
+            batch_size = 50
+
+            for index in range(
+                0,
+                len(pending_products),
+                batch_size
+            ):
+
+                batch = pending_products[
+                    index:index + batch_size
+                ]
+
+                Product.objects.bulk_create(
+                    batch,
+                    batch_size=batch_size
+                )
+
+                created_count += len(batch)
 
         return Response({
             "message": "Bulk upload completed.",
@@ -2710,11 +2920,13 @@ def bulk_upload_products(request):
         }, status=status.HTTP_200_OK)
 
     except Exception as error:
+
         return Response(
             {"error": str(error)},
             status=status.HTTP_400_BAD_REQUEST
         )
 
     finally:
+
         if workbook:
             workbook.close()
